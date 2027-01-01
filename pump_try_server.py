@@ -246,17 +246,3 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     threading.Thread(target=loop, daemon=True).start()
 HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), H).serve_forever()
-
----
-
-### 3. Render Ortam Değişkenleri (Environment Variables)
-GitHub dosyasını güncelledikten sonra Render panelindeki **Environment** sekmesine şu 3 değişkeni ekle:
-*   `BINANCE_TR_API_KEY`: *(Binance TR API Anahtarın)*
-*   `BINANCE_TR_SECRET_KEY`: *(Binance TR Gizli Anahtarın - 64 karakter)*
-*   `AUTO_TRADE`: Önce `false` olarak başlat; Telegram'a gelen başlangıç mesajında `TRY Bakiye: ... TRY` tutarını doğru gördüğünde `true` yaparak gerçek alım-satımı aç.
-
-<FollowUp>
-GitHub dosyasını güncelleyip Render ortam değişkenlerini girdikten sonra kontrol etmem için:
-* Telegram başlangıç mesajında **Binance TR TRY bakiyen** doğru okunmuş görünüyor mu?
-* Simülasyon modunda ilk alım ve TP1/Stop takibi test edildikten sonra `AUTO_TRADE` değişkenini `true` yapıp canlı işleme geçelim mi?
-</FollowUp>
