@@ -209,7 +209,7 @@ def scan():
             if AUTO_TRADE:
                 free_try = get_try_balance()
                 order_try = free_try * KASA_ORANI
-                if order_try >= 20:
+                if order_try >= 10:
                     res = tr_buy_market(b, order_try)
                     if res and res.get("code") == 0:
                         est_qty = round_step(order_try / s["entry"], tr_step.get(b, 0.0001))
