@@ -6,7 +6,7 @@ CHAT_ID = os.environ.get("CHAT_ID", "BURAYA_CHAT_ID_YAZIN")
 
 TF = os.environ.get("TIMEFRAME", "5m")
 MIN_VOL = float(os.environ.get("MIN_VOL_M", "0.5"))
-MIN_SCORE = int(os.environ.get("MIN_SCORE", "60"))
+MIN_SCORE = int(os.environ.get("MIN_SCORE", "45"))
 MIN_MULT = float(os.environ.get("MIN_MULT", "1.3"))
 COOL_MIN = int(os.environ.get("COOLDOWN_MIN", "15"))
 
