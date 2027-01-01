@@ -22,10 +22,7 @@ SAPI = P + "api." + "binance.com"
 TRAPI = P + "www." + "binance.tr/open/v1"
 TAPI = P + "api." + "telegram.org/bot" + BOT_TOKEN
 
-sent = {}
-try_set = set()
-tr_step = {}
-positions = {}
+sent, try_set, tr_step, positions = {}, set(), {}, {}
 stat = {"durum": "Baslatiliyor", "auto_trade": AUTO_TRADE, "kur": 0, "acik_islem": 0}
 
 def req_json(u, body=None, headers=None, method=None):
@@ -65,8 +62,7 @@ def round_step(qty, step):
         return round(qty, 4)
     s = f"{step:.10f}".rstrip("0")
     dec = len(s.split(".")[1]) if "." in s else 0
-    val = int(qty / step) * step
-    return round(val, dec)
+    return round(int(qty / step) * step, dec)
 
 def send_tg(txt, copy_txt=None):
     if not BOT_TOKEN or not CHAT_ID:
@@ -87,7 +83,6 @@ def load_markets():
                 for f in s.get("filters", []):
                     if f.get("filterType") == "LOT_SIZE":
                         tr_step[base] = float(f.get("stepSize", 0.0001))
-        print("Aktif TRY Parite:", len(try_set))
 
 def get_rate():
     d = req_json(SAPI + "/api/v3/ticker/price?symbol=USDTTRY")
@@ -104,13 +99,13 @@ def get_try_balance():
     return 0.0
 
 def tr_buy_market(base, try_amount):
-    return tr_signed("/orders", {"symbol": f"{base}_TRY", "side": 0, "type": 1, "quoteOrderQty": round(try_amount, 2)}, "POST")
+    return tr_signed("/orders", {"symbol": f"{base}_TRY", "side": 0, "type": 2, "quoteOrderQty": round(try_amount, 2)}, "POST")
 
 def tr_sell_market(base, qty):
     q = round_step(qty, tr_step.get(base, 0.0001))
     if q <= 0:
         return None
-    return tr_signed("/orders", {"symbol": f"{base}_TRY", "side": 1, "type": 1, "quantity": q}, "POST")
+    return tr_signed("/orders", {"symbol": f"{base}_TRY", "side": 1, "type": 2, "quantity": q}, "POST")
 
 def manage_positions():
     for base in list(positions.keys()):
@@ -118,14 +113,12 @@ def manage_positions():
         cur = get_try_price(base)
         if cur <= 0:
             continue
-
         if cur <= pos["sl"]:
             if AUTO_TRADE:
                 tr_sell_market(base, pos["qty"])
             send_tg(f"STOP LOSS: {base}TRY\nCikis: {fmt(cur)} | Giris: {fmt(pos['entry'])}")
             del positions[base]
             continue
-
         if not pos["tp1_hit"] and cur >= pos["tp1"]:
             sell_qty = round_step(pos["qty"] * 0.5, tr_step.get(base, 0.0001))
             if sell_qty > 0:
@@ -134,9 +127,8 @@ def manage_positions():
                 pos["qty"] = round_step(pos["qty"] - sell_qty, tr_step.get(base, 0.0001))
                 pos["sl"] = pos["entry"]
                 pos["tp1_hit"] = True
-                send_tg(f"TP1 ALINDI (%50 Satildi): {base}TRY\nFiyat: {fmt(cur)}\nYeni Stop (Giris): {fmt(pos['sl'])}")
+                send_tg(f"TP1 ALINDI (%50 Satildi): {base}TRY\nFiyat: {fmt(cur)}\nYeni Stop: {fmt(pos['sl'])}")
                 continue
-
         if cur >= pos["tp2"]:
             if AUTO_TRADE:
                 tr_sell_market(base, pos["qty"])
@@ -158,14 +150,12 @@ def scan():
     if not try_set:
         load_markets()
     manage_positions()
-
     rate = get_rate()
     if not rate:
         return
     tks = req_json(FAPI + "/fapi/v1/ticker/24hr")
     if not tks:
         return
-
     ls = sorted([t for t in tks if t["symbol"].endswith("USDT") and float(t["quoteVolume"]) >= MIN_VOL * 1e6], key=lambda x: float(x["quoteVolume"]), reverse=True)[:300]
     sigs = []
     for c in ls:
@@ -175,8 +165,7 @@ def scan():
         kl = req_json(f"{FAPI}/fapi/v1/klines?symbol={c['symbol']}&interval={TF}&limit=50")
         if not kl or len(kl) < 50:
             continue
-        cl = [float(k[4]) for k in kl]
-        vl = [float(k[5]) for k in kl]
+        cl, vl = [float(k[4]) for k in kl], [float(k[5]) for k in kl]
         p = cl[-1]
         vm = vl[-1] / (sum(vl[-24:]) / 24.0 or 1.0)
         mom = ((p - cl[-11]) / cl[-11]) * 100.0
@@ -185,12 +174,7 @@ def scan():
         if sc >= MIN_SCORE and vm >= MIN_MULT:
             a = atr(kl)
             et = p * rate
-            sigs.append({
-                "sc": sc, "base": base, "entry": et,
-                "b1": fmt(et * 0.999), "b2": fmt(et * 1.001),
-                "tp1": (p + a * 2.0) * rate, "tp2": (p + a * 3.5) * rate, "tp3": (p + a * 5.0) * rate,
-                "sl": (p - a * 1.5) * rate
-            })
+            sigs.append({"sc": sc, "base": base, "entry": et, "b1": fmt(et * 0.999), "b2": fmt(et * 1.001), "tp1": (p + a * 2.0) * rate, "tp2": (p + a * 3.5) * rate, "tp3": (p + a * 5.0) * rate, "sl": (p - a * 1.5) * rate})
         time.sleep(0.05)
 
     sigs.sort(key=lambda x: x["sc"], reverse=True)
@@ -204,7 +188,6 @@ def scan():
         raw_msg = f"{b}TRY\nbuy {s['b1']} - {s['b2']}\nsell {fmt(s['tp1'])}, {fmt(s['tp2'])}, {fmt(s['tp3'])}\nstop {fmt(s['sl'])}"
         if send_tg(raw_msg, raw_msg):
             sent[b] = now
-
         if b not in positions and len(positions) < MAX_ISLEM:
             if AUTO_TRADE:
                 free_try = get_try_balance()
@@ -218,7 +201,7 @@ def scan():
                     else:
                         send_tg(f"ALIM HATASI ({b}TRY): {res}")
                 else:
-                    print(f"Yetersiz TRY bakiyesi ({free_try} TRY)")
+                    send_tg(f"YETERSIZ BAKIYE ({b}TRY): {free_try:.2f} TRY")
             else:
                 positions[b] = {"entry": s["entry"], "qty": 1.0, "tp1": s["tp1"], "tp2": s["tp2"], "sl": s["sl"], "tp1_hit": False}
                 send_tg(f"[SIMULASYON] ALIM: {b}TRY\nGiris: {fmt(s['entry'])} | TP1: {fmt(s['tp1'])} | TP2: {fmt(s['tp2'])} | Stop: {fmt(s['sl'])}")
@@ -245,4 +228,4 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=loop, daemon=True).start()
-HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), H).serve_forever()
+    HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), H).serve_forever()
