@@ -1,13 +1,1 @@
-      - name: Dispatch Cornix signal
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          SIG_SYMBOL: ${{ inputs.symbol }}
-          SIG_EXCHANGE: ${{ inputs.exchange }}
-          SIG_SIDE: ${{ inputs.side }}
-          SIG_LEVERAGE: ${{ inputs.leverage }}
-          SIG_ENTRIES: ${{ inputs.entries }}
-          SIG_TARGETS: ${{ inputs.targets }}
-          SIG_STOP_LOSS: ${{ inputs.stop_loss }}
-          SIG_SEND_TELEGRAM: ${{ inputs.send_telegram }}
-        run: python cornix_signal.py
+
