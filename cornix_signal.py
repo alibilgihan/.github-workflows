@@ -1,4 +1,4 @@
-
+import os
 import sys
 import requests
 from signal_config import SignalConfig, load_config_from_env
