@@ -98,14 +98,18 @@ def get_try_balance():
         return float(res["data"].get("free", 0.0))
     return 0.0
 
-def tr_buy_market(base, try_amount):
-    return tr_signed("/orders", {"symbol": f"{base}_TRY", "side": 0, "type": 2, "quoteOrderQty": round(try_amount, 2)}, "POST")
+def tr_buy_market(base, try_amount, price_try):
+    qty = round_step(try_amount / price_try, tr_step.get(base, 0.0001))
+    if qty <= 0:
+        return {"code": -1, "msg": "Miktar cok dusuk"}
+    res = tr_signed("/orders", {"symbol": f"{base}_TRY", "side": 0, "type": 2, "quantity": f"{qty:g}"}, "POST")
+    return res, qty
 
 def tr_sell_market(base, qty):
     q = round_step(qty, tr_step.get(base, 0.0001))
     if q <= 0:
         return None
-    return tr_signed("/orders", {"symbol": f"{base}_TRY", "side": 1, "type": 2, "quantity": q}, "POST")
+    return tr_signed("/orders", {"symbol": f"{base}_TRY", "side": 1, "type": 2, "quantity": f"{q:g}"}, "POST")
 
 def manage_positions():
     for base in list(positions.keys()):
@@ -191,13 +195,12 @@ def scan():
         if b not in positions and len(positions) < MAX_ISLEM:
             if AUTO_TRADE:
                 free_try = get_try_balance()
-                order_try = free_try * KASA_ORANI
-                if order_try >= 10:
-                    res = tr_buy_market(b, order_try)
+                order_try = max(free_try * KASA_ORANI, 11.0)
+                if free_try >= order_try:
+                    res, qty = tr_buy_market(b, order_try, s["entry"])
                     if res and res.get("code") == 0:
-                        est_qty = round_step(order_try / s["entry"], tr_step.get(b, 0.0001))
-                        positions[b] = {"entry": s["entry"], "qty": est_qty, "tp1": s["tp1"], "tp2": s["tp2"], "sl": s["sl"], "tp1_hit": False}
-                        send_tg(f"OTOMATIK ALIM YAPILDI: {b}TRY\nTutar: {order_try:.2f} TRY (%10)\nGiris: {fmt(s['entry'])}\nTP1 (%50): {fmt(s['tp1'])}\nTP2 (%50): {fmt(s['tp2'])}\nStop: {fmt(s['sl'])}")
+                        positions[b] = {"entry": s["entry"], "qty": qty, "tp1": s["tp1"], "tp2": s["tp2"], "sl": s["sl"], "tp1_hit": False}
+                        send_tg(f"OTOMATIK ALIM YAPILDI: {b}TRY\nAdet: {qty:g} | Tutar: ~{order_try:.2f} TRY\nGiris: {fmt(s['entry'])}\nTP1 (%50): {fmt(s['tp1'])}\nTP2 (%50): {fmt(s['tp2'])}\nStop: {fmt(s['sl'])}")
                     else:
                         send_tg(f"ALIM HATASI ({b}TRY): {res}")
                 else:
