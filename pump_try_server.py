@@ -10,12 +10,12 @@ APP_URL = os.environ.get("RENDER_EXTERNAL_URL", "").strip()
 AUTO_TRADE = os.environ.get("AUTO_TRADE", "false").strip().lower() == "true"
 TF = os.environ.get("TIMEFRAME", "5m").strip()
 MIN_VOL = float(os.environ.get("MIN_VOL_M", "0.5"))
-MIN_SCORE = int(os.environ.get("MIN_SCORE", "45"))
+MIN_SCORE = int(os.environ.get("MIN_SCORE", "60"))
 MIN_MULT = float(os.environ.get("MIN_MULT", "1.3"))
 COOL_MIN = int(os.environ.get("COOLDOWN_MIN", "15"))
 
-KASA_ORANI = 0.10
-MAX_ISLEM = 4
+KASA_ORANI = 0.15
+MAX_ISLEM = 2
 
 P = "https://"
 FAPI = P + "fapi." + "binance.com"
@@ -27,8 +27,12 @@ sent, try_set, tr_step, positions = {}, set(), {}, {}
 stat = {"durum": "Baslatiliyor", "auto_trade": AUTO_TRADE, "kur": 0, "acik_islem": 0}
 last_upd_id = 0
 lock = threading.Lock()
+ban_until = 0
 
 def req_json(u, body=None, headers=None, method=None, timeout=15):
+    global ban_until
+    if ("binance.com" in u) and time.time() < ban_until:
+        return None
     try:
         hdr = {"User-Agent": "Mozilla/5.0"}
         if headers:
@@ -39,6 +43,13 @@ def req_json(u, body=None, headers=None, method=None, timeout=15):
         r = urllib.request.Request(u, data=data, headers=hdr, method=method)
         with urllib.request.urlopen(r, timeout=timeout) as res:
             return json.loads(res.read().decode())
+    except urllib.error.HTTPError as e:
+        if e.code in (418, 429):
+            ban_until = time.time() + 180
+            print(f"Binance Hiz Siniri ({e.code}): 3 dakika mola verildi.", flush=True)
+        else:
+            print(f"HTTP Hatasi ({e.code}):", u, flush=True)
+        return None
     except Exception as e:
         print("Istek Hatasi:", e, flush=True)
         return None
@@ -69,7 +80,6 @@ def round_step(qty, step):
 
 def send_tg(txt, copy_txt=None):
     if not BOT_TOKEN or not CHAT_ID:
-        print("HATA: BOT_TOKEN veya CHAT_ID bos!", flush=True)
         return False
     p = {"chat_id": CHAT_ID, "text": f"<code>{txt}</code>", "parse_mode": "HTML"}
     if copy_txt:
@@ -96,42 +106,90 @@ def get_try_price(base):
     d = req_json(f"{SAPI}/api/v3/ticker/price?symbol={base}TRY")
     return float(d["price"]) if d and "price" in d else 0.0
 
-def get_try_balance():
-    res = tr_signed("/account/spot/asset", {"asset": "TRY"}, "GET")
+def get_asset_balance(asset):
+    res = tr_signed("/account/spot/asset", {"asset": asset}, "GET")
     if res and res.get("code") == 0 and "data" in res:
         return float(res["data"].get("free", 0.0))
     return 0.0
+
+def get_try_balance():
+    return get_asset_balance("TRY")
+
+def sync_wallet_positions():
+    if not TR_KEY or not try_set:
+        return
+    res = tr_signed("/account/spot", {}, "GET")
+    if not res or res.get("code") != 0:
+        return
+    assets = res.get("data", {}).get("accountAssets", [])
+    recovered = []
+    for item in assets:
+        asset = item.get("asset", "")
+        free_qty = float(item.get("free", 0.0))
+        if asset == "TRY" or asset not in try_set or free_qty <= 0:
+            continue
+        cur_price = get_try_price(asset)
+        if cur_price <= 0:
+            continue
+        val_try = free_qty * cur_price
+        if val_try >= 10.0:
+            with lock:
+                if asset not in positions:
+                    positions[asset] = {
+                        "entry": cur_price,
+                        "qty": free_qty,
+                        "tp1": cur_price * 1.015,
+                        "tp2": cur_price * 1.03,
+                        "sl": cur_price * 0.985,
+                        "tp1_hit": False
+                    }
+                    recovered.append(f"{asset}TRY ({free_qty:g})")
+    if recovered:
+        send_tg("Cuzdandaki mevcut coinler takibe alindi:\n" + ", ".join(recovered))
 
 def tr_buy_market(base, try_amount, price_try):
     qty = round_step(try_amount / price_try, tr_step.get(base, 0.0001))
     if qty <= 0:
         return {"code": -1, "msg": "Miktar cok dusuk"}, 0.0
     res = tr_signed("/orders", {"symbol": f"{base}_TRY", "side": 0, "type": 2, "quantity": f"{qty:g}"}, "POST")
-    return res, qty
+    time.sleep(1.5)
+    real_qty = get_asset_balance(base)
+    return res, (real_qty if real_qty > 0 else qty)
 
-def tr_sell_market(base, qty):
-    q = round_step(qty, tr_step.get(base, 0.0001))
+def tr_sell_market(base, target_qty):
+    real_free = get_asset_balance(base)
+    if real_free <= 0:
+        return {"code": -2, "msg": "Cuzdanda bakiye yok"}, 0.0
+    sell_raw = min(target_qty, real_free)
+    q = round_step(sell_raw, tr_step.get(base, 0.0001))
     if q <= 0:
-        return None
-    return tr_signed("/orders", {"symbol": f"{base}_TRY", "side": 1, "type": 2, "quantity": f"{q:g}"}, "POST")
+        return {"code": -1, "msg": "Satis miktari adim altinda"}, 0.0
+    res = tr_signed("/orders", {"symbol": f"{base}_TRY", "side": 1, "type": 2, "quantity": f"{q:g}"}, "POST")
+    return res, q
 
 def close_all_positions():
     with lock:
-        if not positions:
-            return "Acik pozisyon bulunmuyor."
-        closed = []
-        for base in list(positions.keys()):
-            pos = positions[base]
-            if AUTO_TRADE:
-                tr_sell_market(base, pos["qty"])
-            closed.append(f"{base}TRY")
-            del positions[base]
-        stat["acik_islem"] = len(positions)
-        return "Tum pozisyonlar kapatildi: " + ", ".join(closed)
+        bases = list(positions.keys())
+    if not bases:
+        return "Acik pozisyon bulunmuyor."
+    closed = []
+    for base in bases:
+        with lock:
+            pos = positions.get(base)
+        if not pos:
+            continue
+        if AUTO_TRADE:
+            real_q = get_asset_balance(base)
+            if real_q > 0:
+                tr_sell_market(base, real_q)
+        closed.append(f"{base}TRY")
+        with lock:
+            positions.pop(base, None)
+    stat["acik_islem"] = len(positions)
+    return "Tum pozisyonlar kapatildi: " + ", ".join(closed)
 
 def handle_tg_command(txt):
     global AUTO_TRADE, KASA_ORANI, MAX_ISLEM, MIN_SCORE, MIN_MULT
-    print("Komut islendi:", txt, flush=True)
     parts = txt.strip().split()
     cmd = parts[0].lower().split("@")[0]
 
@@ -192,63 +250,6 @@ def handle_tg_command(txt):
                 MIN_SCORE = val
                 send_tg(f"Minimum sinyal skoru {MIN_SCORE} olarak guncellendi.")
             else:
-                send_tg("Skor 10 ile 100 arasinda olmalidir. Ornek: /skor 50")
-        except Exception:
-            send_tg("Gecersiz deger. Ornek: /skor 50")
-    elif cmd in ("/yardim", "/start"):
-        help_str = "KOMUT LISTESI:\n/bakiye - TRY bakiye sorgula\n/durum - Bot, ayar ve pozisyon ozeti\n/canli - Gercek alim-satimi ac\n/simulasyon - Test moduna gec\n/kapat - Tum acik islemleri kapat\n/kasa 15 - Kasa oranini %15 yap\n/max 5 - Max acik islem sayisini 5 yap\n/skor 50 - Min sinyal skorunu 50 yap"
-        send_tg(help_str)
-    else:
-        send_tg("Bilinmeyen komut. Liste icin /yardim yazin.")
-
-def tg_loop():
-    global last_upd_id
-    if not BOT_TOKEN or not CHAT_ID:
-        print("TG Dongusu baslatilamadi: Token veya Chat ID eksik.", flush=True)
-        return
-    req_json(f"{TAPI}/deleteWebhook?drop_pending_updates=false")
-    print("TG Komut dinleyici aktif edildi.", flush=True)
-    while True:
-        try:
-            u = f"{TAPI}/getUpdates?offset={last_upd_id + 1}&timeout=5"
-            d = req_json(u, timeout=10)
-            if d and d.get("ok"):
-                for upd in d.get("result", []):
-                    last_upd_id = max(last_upd_id, upd["update_id"])
-                    msg = upd.get("message", {})
-                    incoming_id = str(msg.get("chat", {}).get("id", "")).strip()
-                    txt = msg.get("text", "").strip()
-                    if txt:
-                        print(f"Gelen mesaj ({incoming_id}): {txt}", flush=True)
-                    if incoming_id == CHAT_ID and txt.startswith("/"):
-                        threading.Thread(target=handle_tg_command, args=(txt,), daemon=True).start()
-        except Exception as e:
-            print("TG Dongu hatasi:", e, flush=True)
-        time.sleep(0.5)
-
-def keep_alive_loop():
-    while True:
-        time.sleep(480)
-        if APP_URL:
-            req_json(APP_URL, timeout=10)
-
-def manage_positions():
-    with lock:
-        bases = list(positions.keys())
-    for base in bases:
-        with lock:
-            if base not in positions:
-< MAX_ISLEM)
-if can_open:
-if AUTO_TRADE:
-free_try = get_try_balance()
-order_try = max(free_try * KASA_ORANI, 11.0)
-if free_try >= order_try:
-res, qty = tr_buy_market(b, order_try, s["entry"])
-if res and res.get("code") == 0:
-with lock:
-positions[b] = {"entry": s["entry"], "qty": qty, "tp1": s["tp1"], "tp2": s["tp2"], "sl": s["sl"], "tp1_hit": False}
-send_tg(f"OTOMATIK ALIM YAPILDI: {b}TRY\nAdet: {qty:g} | Tutar: ~{order_try:.2f} TRY\nGiris: {fmt(s['entry'])}\nTP1 (%50): {fmt(s['tp1'])}\nTP2 (%50): {fmt(s['tp2'])}\nStop: {fmt(s['sl'])}")
 else:
 send_tg(f"ALIM HATASI ({b}TRY): {res}")
 else:
@@ -259,6 +260,8 @@ positions[b] = {"entry": s["entry"], "qty": 1.0, "tp1": s["tp1"], "tp2": s["tp2"
 send_tg(f"[SIMULASYON] ALIM: {b}TRY\nGiris: {fmt(s['entry'])} | TP1: {fmt(s['tp1'])} | TP2: {fmt(s['tp2'])} | Stop: {fmt(s['sl'])}")
 def loop():
 load_markets()
+if AUTO_TRADE:
+sync_wallet_positions()
 bakiye = get_try_balance() if TR_KEY else 0.0
 send_tg(f"Binance TR Bot Aktif.\nMod: {'CANLI ISLEM' if AUTO_TRADE else 'SIMULASYON'}\nTRY Bakiye: {bakiye:.2f} TRY\nKomutlar icin /yardim yazin.")
 while True:
@@ -266,7 +269,7 @@ try:
 scan()
 except Exception as e:
 print("Dongu hatasi:", e, flush=True)
-time.sleep(20)
+time.sleep(30)
 class H(BaseHTTPRequestHandler):
 def do_GET(self):
 self.send_response(200)
