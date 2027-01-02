@@ -82,11 +82,13 @@ def get_bal(a):
     r = tr_signed("/account/spot/asset", {"asset": a}, "GET")
     return float(r["data"].get("free", 0.0)) if r and r.get("code") == 0 and "data" in r else 0.0
 
-def tr_cancel_all(b):
-    r = tr_signed("/orders", {"symbol": f"{b}_TRY", "type": 1}, "GET")
-    for o in (r or {}).get("data", {}).get("list", []):
-        oid = o.get("orderId")
+def tr_cancel_orders(b, oids=None):
+    for oid in (oids or []):
         if oid: tr_signed("/orders/cancel", {"orderId": oid}, "POST")
+    r = tr_signed("/orders", {"symbol": f"{b}_TRY"}, "GET")
+    for o in (r or {}).get("data", {}).get("list", []):
+        if str(o.get("status")) in ("0", "1", "NEW", "PARTIALLY_FILLED") and o.get("orderId"):
+            tr_signed("/orders/cancel", {"orderId": o["orderId"]}, "POST")
 
 def tr_limit_sell(b, qty, pr):
     q = rstep(qty, tr_step.get(b, 0.0001))
@@ -96,23 +98,30 @@ def tr_limit_sell(b, qty, pr):
     oid = res.get("data", {}).get("orderId") if res and res.get("code") == 0 else None
     return oid, q
 
+def place_smart_tps(b, rq, entry_pr, tp1_pr, tp2_pr, sl_pr):
+    q_half = rstep(rq * 0.5, tr_step.get(b, 0.0001))
+    q_rem = rstep(rq - q_half, tr_step.get(b, 0.0001))
+    if q_half * tp1_pr >= 10.5 and q_rem * tp2_pr >= 10.5:
+        tp1_id, _ = tr_limit_sell(b, q_half, tp1_pr)
+        rem_free = get_bal(b) if tp1_id else rq
+        tp2_id, _ = tr_limit_sell(b, rem_free, tp2_pr if tp1_id else tp1_pr)
+    else:
+        tp1_id, _ = tr_limit_sell(b, rq, tp1_pr)
+        tp2_id = None
+    return {"entry": entry_pr, "qty": rq, "tp1": tp1_pr, "tp2": tp2_pr, "sl": sl_pr, "tp1_id": tp1_id, "tp2_id": tp2_id, "tp1_hit": False}
+
 def tr_buy_and_place_tps(b, amt, entry_pr, tp1_pr, tp2_pr, sl_pr):
     q = rstep(amt / entry_pr, tr_step.get(b, 0.0001))
     if q <= 0: return {"code": -1, "msg": "Miktar dusuk"}, None
     res = tr_signed("/orders", {"symbol": f"{b}_TRY", "side": 0, "type": 2, "quantity": f"{q:g}"}, "POST")
     if not res or res.get("code") != 0: return res, None
     time.sleep(1.5)
-    rq = get_bal(b)
-    if rq <= 0: rq = q
-    tp1_id, q1 = tr_limit_sell(b, rq * 0.5, tp1_pr)
-    rem = get_bal(b) if tp1_id else rq
-    tp2_id, q2 = tr_limit_sell(b, rem, tp2_pr if tp1_id else tp1_pr)
-    pos_data = {"entry": entry_pr, "qty": rq, "tp1": tp1_pr, "tp2": tp2_pr, "sl": sl_pr, "tp1_id": tp1_id, "tp2_id": tp2_id, "tp1_hit": False}
-    return res, pos_data
+    rq = get_bal(b) or q
+    return res, place_smart_tps(b, rq, entry_pr, tp1_pr, tp2_pr, sl_pr)
 
-def tr_market_sell_all(b):
-    tr_cancel_all(b)
-    time.sleep(0.8)
+def tr_market_sell_all(b, oids=None):
+    tr_cancel_orders(b, oids)
+    time.sleep(1.0)
     rf = get_bal(b)
     q = rstep(rf, tr_step.get(b, 0.0001))
     if q <= 0: return {"code": -2, "msg": "Bakiye yok"}, 0.0
@@ -125,12 +134,8 @@ def sync_wallet():
         if a != "TRY" and a in try_set and q > 0:
             pr = get_pr(a + "TRY")
             if pr > 0 and q * pr >= 10.5 and a not in positions:
-                tp1, tp2, sl = pr * 1.015, pr * 1.03, pr * 0.985
-                t1_id, _ = tr_limit_sell(a, q * 0.5, tp1)
-                rem = get_bal(a) if t1_id else q
-                t2_id, _ = tr_limit_sell(a, rem, tp2 if t1_id else tp1)
-                with lock:
-                    positions[a] = {"entry": pr, "qty": q, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_id": t1_id, "tp2_id": t2_id, "tp1_hit": False}
+                pos_d = place_smart_tps(a, q, pr, pr * 1.015, pr * 1.03, pr * 0.985)
+                with lock: positions[a] = pos_d
                 rec.append(f"{a}TRY ({q:g})")
     if rec: send_tg("Cuzdandaki coinler borsaya TP emriyle baglandi:\n" + ", ".join(rec))
 
@@ -152,11 +157,11 @@ def handle_cmd(txt):
         AUTO_TRADE = False
         send_tg("Simulasyon Moduna gecildi.")
     elif cmd == "/kapat":
-        with lock: bs = list(positions.keys())
-        for b in bs:
-            if AUTO_TRADE: tr_market_sell_all(b)
+        with lock: items = list(positions.items())
+        for b, pos in items:
+            if AUTO_TRADE: tr_market_sell_all(b, [pos.get("tp1_id"), pos.get("tp2_id")])
             with lock: positions.pop(b, None)
-        send_tg("Acik emirler iptal edildi ve pozisyonlar kapatildi: " + (", ".join(bs) or "Yok"))
+        send_tg("Borsadaki emirler iptal edildi ve pozisyonlar kapatildi: " + (", ".join([k for k, _ in items]) or "Yok"))
     elif cmd in ("/kasa", "/max", "/skor", "/hacim") and len(pts) > 1:
         try:
             v = float(pts[1])
@@ -192,14 +197,18 @@ def manage_pos():
         cur = get_pr(b + "TRY") if pos else 0
         if not pos or cur <= 0: continue
         if cur <= pos["sl"]:
-            res, sq = tr_market_sell_all(b)
+            res, sq = tr_market_sell_all(b, [pos.get("tp1_id"), pos.get("tp2_id")])
             if res and res.get("code") == 0:
                 send_tg(f"STOP TETIKLENDI (Limitler Iptal + Satis): {b}TRY\nAdet: {sq:g} | Cikis: {fmt(cur)}")
                 with lock: positions.pop(b, None)
         elif not pos["tp1_hit"] and cur >= pos["tp1"]:
             with lock:
                 if b in positions: positions[b].update({"sl": pos["entry"], "tp1_hit": True})
-            send_tg(f"TP1 SEVIYESI GORULDU: {b}TRY\nFiyat: {fmt(cur)}\nKalan TP2 icin Stop maliyete ({fmt(pos['entry'])}) cekildi.")
+            if pos.get("tp2_id"):
+                send_tg(f"TP1 SEVIYESI GORULDU: {b}TRY\nFiyat: {fmt(cur)}\nKalan TP2 icin Stop maliyete ({fmt(pos['entry'])}) cekildi.")
+            else:
+                send_tg(f"TP1 HEDEFI TAMAMLANDI: {b}TRY\nFiyat: {fmt(cur)}")
+                with lock: positions.pop(b, None)
         elif cur >= pos["tp2"]:
             send_tg(f"TP2 HEDEFI TAMAMLANDI: {b}TRY\nFiyat: {fmt(cur)}")
             with lock: positions.pop(b, None)
@@ -257,7 +266,7 @@ def scan():
                 res, pos_d = tr_buy_and_place_tps(b, ot, s["entry"], s["tp1"], s["tp2"], s["sl"])
                 if res and res.get("code") == 0 and pos_d:
                     with lock: positions[b] = pos_d
-                    tp_bilgi = "TP1 + TP2 Borsaya Islendi" if pos_d["tp1_id"] else "Tek Parca TP Borsaya Islendi"
+                    tp_bilgi = "TP1 + TP2 Borsaya Islendi" if pos_d["tp2_id"] else "Tek Parca TP1 Borsaya Islendi"
                     send_tg(f"OTOMATIK ALIM + EMIRLER GIRILDI: {b}TRY\nNet Adet: {pos_d['qty']:g} | Tutar: ~{ot:.2f} TRY\nDurum: {tp_bilgi}\nGiris: {fmt(s['entry'])}\nTP1: {fmt(s['tp1'])} | TP2: {fmt(s['tp2'])} | SL: {fmt(s['sl'])}")
 
 def loop():
