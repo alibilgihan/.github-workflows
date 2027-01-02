@@ -13,21 +13,20 @@ MIN_SCORE = int(os.environ.get("MIN_SCORE", "55"))
 MIN_MULT = float(os.environ.get("MIN_MULT", "1.1"))
 COOL_MIN = int(os.environ.get("COOLDOWN_MIN", "15"))
 
-KASA_ORANI, MAX_ISLEM = 0.10, 2
+KASA_ORANI, MAX_ISLEM = 0.50, 1
 P = "https://"
 SAPI = P + "api." + "binance.com"
 TRAPI = P + "www." + "binance.tr/open/v1"
 TAPI = P + "api." + "telegram.org/bot" + BOT_TOKEN
 
-sent, try_set, tr_step, positions = {}, set(), {}, {}
+sent, try_set, tr_step, tr_tick, positions = {}, set(), {}, {}, {}
 stat = {"durum": "Aktif", "auto_trade": AUTO_TRADE, "kur": 0, "acik_islem": 0}
 last_upd_id, ban_until = 0, 0
 lock = threading.Lock()
 
 def req_json(u, body=None, headers=None, method=None, timeout=15):
     global ban_until
-    if "binance.com" in u and time.time() < ban_until:
-        return None
+    if "binance.com" in u and time.time() < ban_until: return None
     try:
         hdr = {"User-Agent": "Mozilla/5.0"}
         if headers: hdr.update(headers)
@@ -53,10 +52,10 @@ def tr_signed(path, params=None, method="GET"):
 def fmt(v):
     return f"{v:.2f}" if v >= 1000 else (f"{v:.4f}" if v >= 1 else f"{v:.6f}")
 
-def rstep(q, s):
-    if s <= 0: return round(q, 4)
-    st = f"{s:.10f}".rstrip("0")
-    return round(int(q / s) * s, len(st.split(".")[1]) if "." in st else 0)
+def rstep(val, step):
+    if step <= 0: return round(val, 4)
+    st = f"{step:.10f}".rstrip("0")
+    return round(int(val / step) * step, len(st.split(".")[1]) if "." in st else 0)
 
 def send_tg(txt, cpy=None):
     if not BOT_TOKEN or not CHAT_ID: return False
@@ -73,6 +72,7 @@ def load_markets():
             try_set.add(b)
             for f in s.get("filters", []):
                 if f.get("filterType") == "LOT_SIZE": tr_step[b] = float(f.get("stepSize", 0.0001))
+                elif f.get("filterType") == "PRICE_FILTER": tr_tick[b] = float(f.get("tickSize", 0.0001))
 
 def get_pr(sym):
     d = req_json(f"{SAPI}/api/v3/ticker/price?symbol={sym}")
@@ -82,6 +82,41 @@ def get_bal(a):
     r = tr_signed("/account/spot/asset", {"asset": a}, "GET")
     return float(r["data"].get("free", 0.0)) if r and r.get("code") == 0 and "data" in r else 0.0
 
+def tr_cancel_all(b):
+    r = tr_signed("/orders", {"symbol": f"{b}_TRY", "type": 1}, "GET")
+    for o in (r or {}).get("data", {}).get("list", []):
+        oid = o.get("orderId")
+        if oid: tr_signed("/orders/cancel", {"orderId": oid}, "POST")
+
+def tr_limit_sell(b, qty, pr):
+    q = rstep(qty, tr_step.get(b, 0.0001))
+    p = rstep(pr, tr_tick.get(b, 0.0001))
+    if q <= 0 or p <= 0 or q * p < 10.5: return None, 0.0
+    res = tr_signed("/orders", {"symbol": f"{b}_TRY", "side": 1, "type": 1, "quantity": f"{q:g}", "price": f"{p:g}"}, "POST")
+    oid = res.get("data", {}).get("orderId") if res and res.get("code") == 0 else None
+    return oid, q
+
+def tr_buy_and_place_tps(b, amt, entry_pr, tp1_pr, tp2_pr, sl_pr):
+    q = rstep(amt / entry_pr, tr_step.get(b, 0.0001))
+    if q <= 0: return {"code": -1, "msg": "Miktar dusuk"}, None
+    res = tr_signed("/orders", {"symbol": f"{b}_TRY", "side": 0, "type": 2, "quantity": f"{q:g}"}, "POST")
+    if not res or res.get("code") != 0: return res, None
+    time.sleep(1.5)
+    rq = get_bal(b)
+    if rq <= 0: rq = q
+    tp1_id, q1 = tr_limit_sell(b, rq * 0.5, tp1_pr)
+    rem = get_bal(b) if tp1_id else rq
+    tp2_id, q2 = tr_limit_sell(b, rem, tp2_pr if tp1_id else tp1_pr)
+    pos_data = {"entry": entry_pr, "qty": rq, "tp1": tp1_pr, "tp2": tp2_pr, "sl": sl_pr, "tp1_id": tp1_id, "tp2_id": tp2_id, "tp1_hit": False}
+    return res, pos_data
+
+def tr_market_sell_all(b):
+    tr_cancel_all(b)
+    time.sleep(0.8)
+    rf = get_bal(b)
+    q = rstep(rf, tr_step.get(b, 0.0001))
+    if q <= 0: return {"code": -2, "msg": "Bakiye yok"}, 0.0
+    return tr_signed("/orders", {"symbol": f"{b}_TRY", "side": 1, "type": 2, "quantity": f"{q:g}"}, "POST"), q
 def sync_wallet():
     r = tr_signed("/account/spot", {}, "GET")
     rec = []
@@ -89,25 +124,16 @@ def sync_wallet():
         a, q = it.get("asset", ""), float(it.get("free", 0.0))
         if a != "TRY" and a in try_set and q > 0:
             pr = get_pr(a + "TRY")
-            if pr > 0 and q * pr >= 10.0 and a not in positions:
+            if pr > 0 and q * pr >= 10.5 and a not in positions:
+                tp1, tp2, sl = pr * 1.015, pr * 1.03, pr * 0.985
+                t1_id, _ = tr_limit_sell(a, q * 0.5, tp1)
+                rem = get_bal(a) if t1_id else q
+                t2_id, _ = tr_limit_sell(a, rem, tp2 if t1_id else tp1)
                 with lock:
-                    positions[a] = {"entry": pr, "qty": q, "tp1": pr * 1.015, "tp2": pr * 1.03, "sl": pr * 0.985, "tp1_hit": False}
+                    positions[a] = {"entry": pr, "qty": q, "tp1": tp1, "tp2": tp2, "sl": sl, "tp1_id": t1_id, "tp2_id": t2_id, "tp1_hit": False}
                 rec.append(f"{a}TRY ({q:g})")
-    if rec: send_tg("Cuzdandaki coinler takibe alindi:\n" + ", ".join(rec))
+    if rec: send_tg("Cuzdandaki coinler borsaya TP emriyle baglandi:\n" + ", ".join(rec))
 
-def tr_buy(b, amt, pr):
-    q = rstep(amt / pr, tr_step.get(b, 0.0001))
-    if q <= 0: return {"code": -1, "msg": "Miktar dusuk"}, 0.0
-    res = tr_signed("/orders", {"symbol": f"{b}_TRY", "side": 0, "type": 2, "quantity": f"{q:g}"}, "POST")
-    time.sleep(1.5)
-    rq = get_bal(b)
-    return res, (rq if rq > 0 else q)
-
-def tr_sell(b, tq):
-    rf = get_bal(b)
-    q = rstep(min(tq, rf), tr_step.get(b, 0.0001))
-    if q <= 0: return {"code": -2, "msg": "Bakiye yetersiz"}, 0.0
-    return tr_signed("/orders", {"symbol": f"{b}_TRY", "side": 1, "type": 2, "quantity": f"{q:g}"}, "POST"), q
 def handle_cmd(txt):
     global AUTO_TRADE, KASA_ORANI, MAX_ISLEM, MIN_SCORE, MIN_MULT
     pts = txt.strip().split()
@@ -128,9 +154,9 @@ def handle_cmd(txt):
     elif cmd == "/kapat":
         with lock: bs = list(positions.keys())
         for b in bs:
-            if AUTO_TRADE: tr_sell(b, get_bal(b))
+            if AUTO_TRADE: tr_market_sell_all(b)
             with lock: positions.pop(b, None)
-        send_tg("Pozisyonlar kapatildi: " + (", ".join(bs) or "Yok"))
+        send_tg("Acik emirler iptal edildi ve pozisyonlar kapatildi: " + (", ".join(bs) or "Yok"))
     elif cmd in ("/kasa", "/max", "/skor", "/hacim") and len(pts) > 1:
         try:
             v = float(pts[1])
@@ -140,7 +166,7 @@ def handle_cmd(txt):
             elif cmd == "/hacim" and 0.1 <= v <= 10: MIN_MULT = v; send_tg(f"Min hacim carpani {MIN_MULT} yapildi.")
         except Exception: send_tg("Gecersiz deger.")
     elif cmd in ("/yardim", "/start"):
-        send_tg("KOMUTLAR:\n/bakiye\n/durum\n/canli\n/simulasyon\n/kapat\n/kasa 10\n/max 2\n/skor 55\n/hacim 1.1")
+        send_tg("KOMUTLAR:\n/bakiye\n/durum\n/canli\n/simulasyon\n/kapat\n/kasa 50\n/max 1\n/skor 55\n/hacim 1.1")
 
 def tg_loop():
     global last_upd_id
@@ -166,21 +192,17 @@ def manage_pos():
         cur = get_pr(b + "TRY") if pos else 0
         if not pos or cur <= 0: continue
         if cur <= pos["sl"]:
-            res, sq = tr_sell(b, pos["qty"])
+            res, sq = tr_market_sell_all(b)
             if res and res.get("code") == 0:
-                send_tg(f"STOP SATILDI: {b}TRY\nAdet: {sq:g} | Cikis: {fmt(cur)}")
+                send_tg(f"STOP TETIKLENDI (Limitler Iptal + Satis): {b}TRY\nAdet: {sq:g} | Cikis: {fmt(cur)}")
                 with lock: positions.pop(b, None)
         elif not pos["tp1_hit"] and cur >= pos["tp1"]:
-            res, sq = tr_sell(b, pos["qty"] * 0.5)
-            if res and res.get("code") == 0:
-                with lock:
-                    if b in positions: positions[b].update({"qty": get_bal(b), "sl": pos["entry"], "tp1_hit": True})
-                send_tg(f"TP1 SATILDI (%50): {b}TRY\nAdet: {sq:g} | Fiyat: {fmt(cur)}")
+            with lock:
+                if b in positions: positions[b].update({"sl": pos["entry"], "tp1_hit": True})
+            send_tg(f"TP1 SEVIYESI GORULDU: {b}TRY\nFiyat: {fmt(cur)}\nKalan TP2 icin Stop maliyete ({fmt(pos['entry'])}) cekildi.")
         elif cur >= pos["tp2"]:
-            res, sq = tr_sell(b, pos["qty"])
-            if res and res.get("code") == 0:
-                send_tg(f"TP2 SATILDI (%100): {b}TRY\nAdet: {sq:g} | Cikis: {fmt(cur)}")
-                with lock: positions.pop(b, None)
+            send_tg(f"TP2 HEDEFI TAMAMLANDI: {b}TRY\nFiyat: {fmt(cur)}")
+            with lock: positions.pop(b, None)
 
 def ema(c, p):
     k, e = 2.0 / (p + 1), sum(c[:p]) / p
@@ -225,14 +247,18 @@ def scan():
         raw = f"{b}TRY\nbuy {s['b1']} - {s['b2']}\nsell {fmt(s['tp1'])}, {fmt(s['tp2'])}, {fmt(s['tp3'])}\nstop {fmt(s['sl'])}"
         if send_tg(raw, raw): sent[b] = now
         with lock: can_open = (b not in positions and len(positions) < MAX_ISLEM)
+        if not can_open and AUTO_TRADE:
+            print(f"[KACIRILAN SINYAL] {b}TRY | Skor: {s['sc']} | Fiyat: {fmt(s['entry'])} (Kota dolu)", flush=True)
+            continue
         if can_open and AUTO_TRADE:
             ft = get_bal("TRY")
-            ot = max(ft * KASA_ORANI, 11.0)
+            ot = max(ft * KASA_ORANI, 22.0)
             if ft >= ot:
-                res, rq = tr_buy(b, ot, s["entry"])
-                if res and res.get("code") == 0:
-                    with lock: positions[b] = {"entry": s["entry"], "qty": rq, "tp1": s["tp1"], "tp2": s["tp2"], "sl": s["sl"], "tp1_hit": False}
-                    send_tg(f"OTOMATIK ALIM: {b}TRY\nNet Adet: {rq:g} | Tutar: ~{ot:.2f} TRY\nGiris: {fmt(s['entry'])}\nTP1: {fmt(s['tp1'])} | TP2: {fmt(s['tp2'])} | SL: {fmt(s['sl'])}")
+                res, pos_d = tr_buy_and_place_tps(b, ot, s["entry"], s["tp1"], s["tp2"], s["sl"])
+                if res and res.get("code") == 0 and pos_d:
+                    with lock: positions[b] = pos_d
+                    tp_bilgi = "TP1 + TP2 Borsaya Islendi" if pos_d["tp1_id"] else "Tek Parca TP Borsaya Islendi"
+                    send_tg(f"OTOMATIK ALIM + EMIRLER GIRILDI: {b}TRY\nNet Adet: {pos_d['qty']:g} | Tutar: ~{ot:.2f} TRY\nDurum: {tp_bilgi}\nGiris: {fmt(s['entry'])}\nTP1: {fmt(s['tp1'])} | TP2: {fmt(s['tp2'])} | SL: {fmt(s['sl'])}")
 
 def loop():
     load_markets()
@@ -241,7 +267,7 @@ def loop():
     while True:
         try: scan()
         except Exception as e: print("Hata:", e, flush=True)
-        time.sleep(30)
+        time.sleep(15)
 
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
