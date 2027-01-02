@@ -84,11 +84,14 @@ def get_bal(a):
 
 def tr_cancel_orders(b, oids=None):
     for oid in (oids or []):
-        if oid: tr_signed("/orders/cancel", {"orderId": oid}, "POST")
+        if oid:
+            tr_signed("/orders/cancel", {"orderId": oid}, "POST")
+            time.sleep(0.3)
     r = tr_signed("/orders", {"symbol": f"{b}_TRY"}, "GET")
     for o in (r or {}).get("data", {}).get("list", []):
         if str(o.get("status")) in ("0", "1", "NEW", "PARTIALLY_FILLED") and o.get("orderId"):
             tr_signed("/orders/cancel", {"orderId": o["orderId"]}, "POST")
+            time.sleep(0.3)
 
 def tr_limit_sell(b, qty, pr):
     q = rstep(qty, tr_step.get(b, 0.0001))
@@ -121,11 +124,21 @@ def tr_buy_and_place_tps(b, amt, entry_pr, tp1_pr, tp2_pr, sl_pr):
 
 def tr_market_sell_all(b, oids=None):
     tr_cancel_orders(b, oids)
-    time.sleep(1.0)
-    rf = get_bal(b)
-    q = rstep(rf, tr_step.get(b, 0.0001))
-    if q <= 0: return {"code": -2, "msg": "Bakiye yok"}, 0.0
-    return tr_signed("/orders", {"symbol": f"{b}_TRY", "side": 1, "type": 2, "quantity": f"{q:g}"}, "POST"), q
+    time.sleep(2.5)
+    total_sold = 0.0
+    last_res = None
+    for _ in range(2):
+        rf = get_bal(b)
+        q = rstep(rf, tr_step.get(b, 0.0001))
+        pr = get_pr(b + "TRY")
+        if q <= 0 or (pr > 0 and q * pr < 10.2):
+            break
+        res = tr_signed("/orders", {"symbol": f"{b}_TRY", "side": 1, "type": 2, "quantity": f"{q:g}"}, "POST")
+        if res and res.get("code") == 0:
+            total_sold += q
+            last_res = res
+        time.sleep(1.5)
+    return (last_res or {"code": 0}), total_sold
 def sync_wallet():
     r = tr_signed("/account/spot", {}, "GET")
     rec = []
@@ -198,8 +211,8 @@ def manage_pos():
         if not pos or cur <= 0: continue
         if cur <= pos["sl"]:
             res, sq = tr_market_sell_all(b, [pos.get("tp1_id"), pos.get("tp2_id")])
-            if res and res.get("code") == 0:
-                send_tg(f"STOP TETIKLENDI (Limitler Iptal + Satis): {b}TRY\nAdet: {sq:g} | Cikis: {fmt(cur)}")
+            if sq > 0 or (res and res.get("code") == 0):
+                send_tg(f"STOP TETIKLENDI (Limitler Iptal + Satis): {b}TRY\nToplam Satilan: {sq:g} | Cikis: {fmt(cur)}")
                 with lock: positions.pop(b, None)
         elif not pos["tp1_hit"] and cur >= pos["tp1"]:
             with lock:
