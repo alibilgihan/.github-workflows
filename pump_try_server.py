@@ -9,14 +9,16 @@ APP_URL = os.environ.get("RENDER_EXTERNAL_URL", "").strip()
 AUTO_TRADE = os.environ.get("AUTO_TRADE", "false").strip().lower() == "true"
 TF = os.environ.get("TIMEFRAME", "5m").strip()
 MIN_VOL = float(os.environ.get("MIN_VOL_M", "0.5"))
-MIN_SCORE = int(os.environ.get("MIN_SCORE", "60"))
-MIN_MULT = float(os.environ.get("MIN_MULT", "1.3"))
+MIN_SCORE = int(os.environ.get("MIN_SCORE", "55"))
+MIN_MULT = float(os.environ.get("MIN_MULT", "1.05"))
 COOL_MIN = int(os.environ.get("COOLDOWN_MIN", "15"))
 
 KASA_ORANI, MAX_ISLEM = 0.15, 2
 P = "https://"
-FAPI, SAPI = P + "https://binance.com", P + "https://binance.com"
-TRAPI, TAPI = P + "www.binance.tr/open/v1", P + "api.telegram.org/bot" + BOT_TOKEN
+FAPI = P + "fapi." + "binance.com"
+SAPI = P + "api." + "binance.com"
+TRAPI = P + "www." + "binance.tr/open/v1"
+TAPI = P + "api." + "telegram.org/bot" + BOT_TOKEN
 
 sent, try_set, tr_step, positions = {}, set(), {}, {}
 stat = {"durum": "Aktif", "auto_trade": AUTO_TRADE, "kur": 0, "acik_islem": 0}
@@ -106,7 +108,7 @@ def tr_sell(b, tq):
     if q <= 0: return {"code": -2, "msg": "Bakiye yetersiz"}, 0.0
     return tr_signed("/orders", {"symbol": f"{b}_TRY", "side": 1, "type": 2, "quantity": f"{q:g}"}, "POST"), q
 def handle_cmd(txt):
-    global AUTO_TRADE, KASA_ORANI, MAX_ISLEM, MIN_SCORE
+    global AUTO_TRADE, KASA_ORANI, MAX_ISLEM, MIN_SCORE, MIN_MULT
     pts = txt.strip().split()
     cmd = pts[0].lower().split("@")[0]
     if cmd == "/bakiye":
@@ -115,7 +117,7 @@ def handle_cmd(txt):
         with lock:
             acik = ", ".join([f"{k}({fmt(v['entry'])})" for k, v in positions.items()]) or "Yok"
             cnt = len(positions)
-        send_tg(f"DURUM RAPORU\nMod: {'CANLI' if AUTO_TRADE else 'SIM'}\nUSDT/TRY: {stat['kur']}\nTRY Bakiye: {get_bal('TRY'):.2f} TRY\nKasa: %{int(KASA_ORANI*100)} | Max: {MAX_ISLEM}\nMin Skor: {MIN_SCORE} | Carpan: {MIN_MULT}\nAcik ({cnt}/{MAX_ISLEM}): {acik}")
+        send_tg(f"DURUM RAPORU\nMod: {'CANLI' if AUTO_TRADE else 'SIM'}\nUSDT/TRY: {stat['kur']}\nTRY Bakiye: {get_bal('TRY'):.2f} TRY\nKasa: %{int(KASA_ORANI*100)} | Max: {MAX_ISLEM}\nMin Skor: {MIN_SCORE} | Hacim: {MIN_MULT}\nAcik ({cnt}/{MAX_ISLEM}): {acik}")
     elif cmd == "/canli":
         AUTO_TRADE = True
         send_tg("Canli Islem AKTIF.")
@@ -128,15 +130,16 @@ def handle_cmd(txt):
             if AUTO_TRADE: tr_sell(b, get_bal(b))
             with lock: positions.pop(b, None)
         send_tg("Pozisyonlar kapatildi: " + (", ".join(bs) or "Yok"))
-    elif cmd in ("/kasa", "/max", "/skor") and len(pts) > 1:
+    elif cmd in ("/kasa", "/max", "/skor", "/hacim") and len(pts) > 1:
         try:
             v = float(pts[1])
             if cmd == "/kasa" and 1 <= v <= 100: KASA_ORANI = v / 100.0; send_tg(f"Kasa orani %{v:g} yapildi.")
             elif cmd == "/max" and 1 <= int(v) <= 20: MAX_ISLEM = int(v); send_tg(f"Max islem {MAX_ISLEM} yapildi.")
             elif cmd == "/skor" and 10 <= int(v) <= 100: MIN_SCORE = int(v); send_tg(f"Min skor {MIN_SCORE} yapildi.")
+            elif cmd == "/hacim" and 0.1 <= v <= 10: MIN_MULT = v; send_tg(f"Min hacim carpani {MIN_MULT} yapildi.")
         except Exception: send_tg("Gecersiz deger.")
     elif cmd in ("/yardim", "/start"):
-        send_tg("KOMUTLAR:\n/bakiye\n/durum\n/canli\n/simulasyon\n/kapat\n/kasa 15\n/max 2\n/skor 60")
+        send_tg("KOMUTLAR:\n/bakiye\n/durum\n/canli\n/simulasyon\n/kapat\n/kasa 15\n/max 2\n/skor 55\n/hacim 1.05")
 
 def tg_loop():
     global last_upd_id
@@ -204,7 +207,7 @@ def scan():
         cl, vl = [float(k[4]) for k in kl], [float(k[5]) for k in kl]
         p, vm = cl[-1], vl[-1] / (sum(vl[-24:]) / 24.0 or 1.0)
         mom, chg = ((p - cl[-11]) / cl[-11]) * 100.0, ((p - float(kl[-1][1])) / float(kl[-1][1])) * 100.0
-        sc = (30 if ema(cl, 20) > ema(cl, 50) and p > ema(cl, 20) else 0) + (25 if vm > 1.5 else 0) + (25 if mom > 1.5 else 0) + (20 if chg > 0.3 else 0)
+        sc = (30 if ema(cl, 20) > ema(cl, 50) and p > ema(cl, 20) else 0) + (25 if vm > 1.15 else 0) + (25 if mom > 0.6 else 0) + (20 if chg > 0.15 else 0)
         if sc >= MIN_SCORE and vm >= MIN_MULT:
             a, et = atr(kl), p * rate
             sigs.append({"sc": sc, "base": b, "entry": et, "b1": fmt(et * 0.999), "b2": fmt(et * 1.001), "tp1": (p + a * 2.0) * rate, "tp2": (p + a * 3.5) * rate, "tp3": (p + a * 5.0) * rate, "sl": (p - a * 1.5) * rate})
