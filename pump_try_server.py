@@ -9,8 +9,8 @@ TR_SEC = os.environ.get("BINANCE_TR_SECRET_KEY", "")
 AUTO_TRADE = os.environ.get("AUTO_TRADE", "false").lower() == "true"
 TF = os.environ.get("TIMEFRAME", "5m")
 MIN_VOL = float(os.environ.get("MIN_VOL_M", "0.5"))
-MIN_SCORE = int(os.environ.get("MIN_SCORE", "45"))
-MIN_MULT = float(os.environ.get("MIN_MULT", "1.3"))
+MIN_SCORE = int(os.environ.get("MIN_SCORE", "80"))
+MIN_MULT = float(os.environ.get("MIN_MULT", "5"))
 COOL_MIN = int(os.environ.get("COOLDOWN_MIN", "15"))
 
 KASA_ORANI = 0.10
