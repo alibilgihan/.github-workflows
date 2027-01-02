@@ -10,12 +10,11 @@ AUTO_TRADE = os.environ.get("AUTO_TRADE", "false").strip().lower() == "true"
 TF = os.environ.get("TIMEFRAME", "5m").strip()
 MIN_VOL = float(os.environ.get("MIN_VOL_M", "0.5"))
 MIN_SCORE = int(os.environ.get("MIN_SCORE", "55"))
-MIN_MULT = float(os.environ.get("MIN_MULT", "1.05"))
+MIN_MULT = float(os.environ.get("MIN_MULT", "1.1"))
 COOL_MIN = int(os.environ.get("COOLDOWN_MIN", "15"))
 
-KASA_ORANI, MAX_ISLEM = 0.15, 2
+KASA_ORANI, MAX_ISLEM = 0.10, 2
 P = "https://"
-FAPI = P + "fapi." + "binance.com"
 SAPI = P + "api." + "binance.com"
 TRAPI = P + "www." + "binance.tr/open/v1"
 TAPI = P + "api." + "telegram.org/bot" + BOT_TOKEN
@@ -37,9 +36,11 @@ def req_json(u, body=None, headers=None, method=None, timeout=15):
         with urllib.request.urlopen(urllib.request.Request(u, data=data, headers=hdr, method=method), timeout=timeout) as res:
             return json.loads(res.read().decode())
     except urllib.error.HTTPError as e:
+        print(f"HTTP {e.code}: {u}", flush=True)
         if e.code in (418, 429): ban_until = time.time() + 180
         return None
-    except Exception:
+    except Exception as e:
+        print("Istek hatasi:", e, flush=True)
         return None
 
 def tr_signed(path, params=None, method="GET"):
@@ -139,7 +140,7 @@ def handle_cmd(txt):
             elif cmd == "/hacim" and 0.1 <= v <= 10: MIN_MULT = v; send_tg(f"Min hacim carpani {MIN_MULT} yapildi.")
         except Exception: send_tg("Gecersiz deger.")
     elif cmd in ("/yardim", "/start"):
-        send_tg("KOMUTLAR:\n/bakiye\n/durum\n/canli\n/simulasyon\n/kapat\n/kasa 15\n/max 2\n/skor 55\n/hacim 1.05")
+        send_tg("KOMUTLAR:\n/bakiye\n/durum\n/canli\n/simulasyon\n/kapat\n/kasa 10\n/max 2\n/skor 55\n/hacim 1.1")
 
 def tg_loop():
     global last_upd_id
@@ -195,23 +196,26 @@ def scan():
     if not try_set: load_markets()
     manage_pos()
     rate = get_pr("USDTTRY")
-    tks = req_json(FAPI + "/fapi/v1/ticker/24hr")
+    tks = req_json(SAPI + "/api/v3/ticker/24hr")
     if not rate or not tks: return
-    aday = sorted([t for t in tks if t.get("symbol", "").endswith("USDT") and t["symbol"][:-4] in try_set and float(t.get("quoteVolume", 0)) >= MIN_VOL * 1e6], key=lambda x: abs(float(x.get("priceChangePercent", 0))), reverse=True)[:45]
+    aday = sorted([t for t in tks if t.get("symbol", "").endswith("USDT") and t["symbol"][:-4] in try_set and float(t.get("quoteVolume", 0)) >= MIN_VOL * 1e6], key=lambda x: float(x.get("priceChangePercent", 0)), reverse=True)[:40]
     sigs = []
     for c in aday:
         if time.time() < ban_until: break
         b = c["symbol"][:-4]
-        kl = req_json(f"{FAPI}/fapi/v1/klines?symbol={c['symbol']}&interval={TF}&limit=50")
-        if not kl or len(kl) < 50: time.sleep(0.25); continue
+        kl = req_json(f"{SAPI}/api/v3/klines?symbol={c['symbol']}&interval={TF}&limit=50")
+        if not kl or len(kl) < 50: time.sleep(0.2); continue
         cl, vl = [float(k[4]) for k in kl], [float(k[5]) for k in kl]
-        p, vm = cl[-1], vl[-1] / (sum(vl[-24:]) / 24.0 or 1.0)
-        mom, chg = ((p - cl[-11]) / cl[-11]) * 100.0, ((p - float(kl[-1][1])) / float(kl[-1][1])) * 100.0
+        p = cl[-1]
+        avg_v = sum(vl[-26:-2]) / 24.0 or 1.0
+        vm = max(vl[-2], vl[-1]) / avg_v
+        mom = ((p - cl[-11]) / cl[-11]) * 100.0
+        chg = ((cl[-2] - float(kl[-2][1])) / float(kl[-2][1])) * 100.0
         sc = (30 if ema(cl, 20) > ema(cl, 50) and p > ema(cl, 20) else 0) + (25 if vm > 1.15 else 0) + (25 if mom > 0.6 else 0) + (20 if chg > 0.15 else 0)
         if sc >= MIN_SCORE and vm >= MIN_MULT:
             a, et = atr(kl), p * rate
             sigs.append({"sc": sc, "base": b, "entry": et, "b1": fmt(et * 0.999), "b2": fmt(et * 1.001), "tp1": (p + a * 2.0) * rate, "tp2": (p + a * 3.5) * rate, "tp3": (p + a * 5.0) * rate, "sl": (p - a * 1.5) * rate})
-        time.sleep(0.25)
+        time.sleep(0.2)
     sigs.sort(key=lambda x: x["sc"], reverse=True)
     with lock: stat.update({"durum": "Aktif", "auto_trade": AUTO_TRADE, "kur": round(rate, 2), "acik_islem": len(positions)})
     now = time.time()
