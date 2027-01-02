@@ -140,21 +140,9 @@ def handle_tg_command(txt):
         with lock:
             acik = ", ".join([f"{k}({fmt(v['entry'])})" for k, v in positions.items()]) or "Yok"
             cnt = len(positions)
-        send_tg(
-            f"DURUM RAPORU
-"
-            f"Mod: {'CANLI ISLEM' if AUTO_TRADE else 'SIMULASYON'}
-"
-            f"USDT/TRY: {stat['kur']}
-"
-            f"TRY Bakiye: {bakiye:.2f} TRY
-"
-            f"Kasa Orani: %{int(KASA_ORANI * 100)} | Max Islem: {MAX_ISLEM}
-"
-            f"Min Skor: {MIN_SCORE} | Hacim Carpani: {MIN_MULT}
-"
-            f"Acik Islem ({cnt}/{MAX_ISLEM}): {acik}"
-        )
+        mod_str = "CANLI ISLEM" if AUTO_TRADE else "SIMULASYON"
+        msg_str = f"DURUM RAPORU\nMod: {mod_str}\nUSDT/TRY: {stat['kur']}\nTRY Bakiye: {bakiye:.2f} TRY\nKasa Orani: %{int(KASA_ORANI * 100)} | Max Islem: {MAX_ISLEM}\nMin Skor: {MIN_SCORE} | Hacim Carpani: {MIN_MULT}\nAcik Islem ({cnt}/{MAX_ISLEM}): {acik}"
+        send_tg(msg_str)
     elif cmd == "/canli":
         AUTO_TRADE = True
         stat["auto_trade"] = True
@@ -196,25 +184,8 @@ def handle_tg_command(txt):
         except Exception:
             send_tg("Gecersiz deger. Ornek: /skor 50")
     elif cmd == "/yardim":
-        send_tg(
-            "KOMUT LISTESI:
-"
-            "/bakiye - TRY bakiye sorgula
-"
-            "/durum - Bot, ayar ve pozisyon ozeti
-"
-            "/canli - Gercek alim-satimi ac
-"
-            "/simulasyon - Test moduna gec
-"
-            "/kapat - Tum acik islemleri kapat
-"
-            "/kasa 15 - Kasa oranini %15 yap
-"
-            "/max 5 - Max acik islem sayisini 5 yap
-"
-            "/skor 50 - Min sinyal skorunu 50 yap"
-        )
+        help_str = "KOMUT LISTESI:\n/bakiye - TRY bakiye sorgula\n/durum - Bot, ayar ve pozisyon ozeti\n/canli - Gercek alim-satimi ac\n/simulasyon - Test moduna gec\n/kapat - Tum acik islemleri kapat\n/kasa 15 - Kasa oranini %15 yap\n/max 5 - Max acik islem sayisini 5 yap\n/skor 50 - Min sinyal skorunu 50 yap"
+        send_tg(help_str)
 
 def tg_loop():
     global last_upd_id
@@ -249,8 +220,7 @@ def manage_positions():
         if cur <= pos["sl"]:
             if AUTO_TRADE:
                 tr_sell_market(base, pos["qty"])
-            send_tg(f"STOP LOSS: {base}TRY
-Cikis: {fmt(cur)} | Giris: {fmt(pos['entry'])}")
+            send_tg(f"STOP LOSS: {base}TRY\nCikis: {fmt(cur)} | Giris: {fmt(pos['entry'])}")
             with lock:
                 positions.pop(base, None)
             continue
@@ -264,15 +234,12 @@ Cikis: {fmt(cur)} | Giris: {fmt(pos['entry'])}")
                         positions[base]["qty"] = round_step(pos["qty"] - sell_qty, tr_step.get(base, 0.0001))
                         positions[base]["sl"] = pos["entry"]
                         positions[base]["tp1_hit"] = True
-                send_tg(f"TP1 ALINDI (%50 Satildi): {base}TRY
-Fiyat: {fmt(cur)}
-Yeni Stop: {fmt(pos['entry'])}")
+                send_tg(f"TP1 ALINDI (%50 Satildi): {base}TRY\nFiyat: {fmt(cur)}\nYeni Stop: {fmt(pos['entry'])}")
                 continue
         if cur >= pos["tp2"]:
             if AUTO_TRADE:
                 tr_sell_market(base, pos["qty"])
-            send_tg(f"TP2 TAMAMLANDI (%100 Kapandi): {base}TRY
-Cikis: {fmt(cur)} | Giris: {fmt(pos['entry'])}")
+            send_tg(f"TP2 TAMAMLANDI (%100 Kapandi): {base}TRY\nCikis: {fmt(cur)} | Giris: {fmt(pos['entry'])}")
             with lock:
                 positions.pop(base, None)
 
@@ -328,10 +295,7 @@ def scan():
         b = s["base"]
         if b in sent and now - sent[b] < COOL_MIN * 60:
             continue
-        raw_msg = f"{b}TRY
-buy {s['b1']} - {s['b2']}
-sell {fmt(s['tp1'])}, {fmt(s['tp2'])}, {fmt(s['tp3'])}
-stop {fmt(s['sl'])}"
+        raw_msg = f"{b}TRY\nbuy {s['b1']} - {s['b2']}\nsell {fmt(s['tp1'])}, {fmt(s['tp2'])}, {fmt(s['tp3'])}\nstop {fmt(s['sl'])}"
         if send_tg(raw_msg, raw_msg):
             sent[b] = now
         with lock:
@@ -345,12 +309,7 @@ stop {fmt(s['sl'])}"
                     if res and res.get("code") == 0:
                         with lock:
                             positions[b] = {"entry": s["entry"], "qty": qty, "tp1": s["tp1"], "tp2": s["tp2"], "sl": s["sl"], "tp1_hit": False}
-                        send_tg(f"OTOMATIK ALIM YAPILDI: {b}TRY
-Adet: {qty:g} | Tutar: ~{order_try:.2f} TRY
-Giris: {fmt(s['entry'])}
-TP1 (%50): {fmt(s['tp1'])}
-TP2 (%50): {fmt(s['tp2'])}
-Stop: {fmt(s['sl'])}")
+                        send_tg(f"OTOMATIK ALIM YAPILDI: {b}TRY\nAdet: {qty:g} | Tutar: ~{order_try:.2f} TRY\nGiris: {fmt(s['entry'])}\nTP1 (%50): {fmt(s['tp1'])}\nTP2 (%50): {fmt(s['tp2'])}\nStop: {fmt(s['sl'])}")
                     else:
                         send_tg(f"ALIM HATASI ({b}TRY): {res}")
                 else:
@@ -358,16 +317,12 @@ Stop: {fmt(s['sl'])}")
             else:
                 with lock:
                     positions[b] = {"entry": s["entry"], "qty": 1.0, "tp1": s["tp1"], "tp2": s["tp2"], "sl": s["sl"], "tp1_hit": False}
-                send_tg(f"[SIMULASYON] ALIM: {b}TRY
-Giris: {fmt(s['entry'])} | TP1: {fmt(s['tp1'])} | TP2: {fmt(s['tp2'])} | Stop: {fmt(s['sl'])}")
+                send_tg(f"[SIMULASYON] ALIM: {b}TRY\nGiris: {fmt(s['entry'])} | TP1: {fmt(s['tp1'])} | TP2: {fmt(s['tp2'])} | Stop: {fmt(s['sl'])}")
 
 def loop():
     load_markets()
     bakiye = get_try_balance() if TR_KEY else 0.0
-    send_tg(f"Binance TR Bot Aktif.
-Mod: {'CANLI ISLEM' if AUTO_TRADE else 'SIMULASYON'}
-TRY Bakiye: {bakiye:.2f} TRY
-Komutlar icin /yardim yazin.")
+    send_tg(f"Binance TR Bot Aktif.\nMod: {'CANLI ISLEM' if AUTO_TRADE else 'SIMULASYON'}\nTRY Bakiye: {bakiye:.2f} TRY\nKomutlar icin /yardim yazin.")
     while True:
         try:
             scan()
