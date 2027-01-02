@@ -5,6 +5,7 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("CHAT_ID", "").strip()
 TR_KEY = os.environ.get("BINANCE_TR_API_KEY", "").strip()
 TR_SEC = os.environ.get("BINANCE_TR_SECRET_KEY", "").strip()
+APP_URL = os.environ.get("RENDER_EXTERNAL_URL", "").strip()
 
 AUTO_TRADE = os.environ.get("AUTO_TRADE", "false").strip().lower() == "true"
 TF = os.environ.get("TIMEFRAME", "5m").strip()
@@ -155,7 +156,10 @@ def handle_tg_command(txt):
         send_tg("Simulasyon Moduna gecildi. Gercek emir gonderilmeyecek.")
     elif cmd == "/kapat":
         send_tg(close_all_positions())
-    elif cmd == "/kasa" and len(parts) > 1:
+    elif cmd == "/kasa":
+        if len(parts) < 2:
+            send_tg("Eksik deger. Ornek: /kasa 15")
+            return
         try:
             val = float(parts[1])
             if 1 <= val <= 100:
@@ -165,7 +169,10 @@ def handle_tg_command(txt):
                 send_tg("Oran 1 ile 100 arasinda olmalidir. Ornek: /kasa 15")
         except Exception:
             send_tg("Gecersiz deger. Ornek: /kasa 15")
-    elif cmd == "/max" and len(parts) > 1:
+    elif cmd == "/max":
+        if len(parts) < 2:
+            send_tg("Eksik deger. Ornek: /max 5")
+            return
         try:
             val = int(parts[1])
             if 1 <= val <= 20:
@@ -175,7 +182,10 @@ def handle_tg_command(txt):
                 send_tg("Islem sayisi 1 ile 20 arasinda olmalidir. Ornek: /max 5")
         except Exception:
             send_tg("Gecersiz deger. Ornek: /max 5")
-    elif cmd == "/skor" and len(parts) > 1:
+    elif cmd == "/skor":
+        if len(parts) < 2:
+            send_tg("Eksik deger. Ornek: /skor 50")
+            return
         try:
             val = int(parts[1])
             if 10 <= val <= 100:
@@ -188,6 +198,8 @@ def handle_tg_command(txt):
     elif cmd in ("/yardim", "/start"):
         help_str = "KOMUT LISTESI:\n/bakiye - TRY bakiye sorgula\n/durum - Bot, ayar ve pozisyon ozeti\n/canli - Gercek alim-satimi ac\n/simulasyon - Test moduna gec\n/kapat - Tum acik islemleri kapat\n/kasa 15 - Kasa oranini %15 yap\n/max 5 - Max acik islem sayisini 5 yap\n/skor 50 - Min sinyal skorunu 50 yap"
         send_tg(help_str)
+    else:
+        send_tg("Bilinmeyen komut. Liste icin /yardim yazin.")
 
 def tg_loop():
     global last_upd_id
@@ -209,10 +221,16 @@ def tg_loop():
                     if txt:
                         print(f"Gelen mesaj ({incoming_id}): {txt}", flush=True)
                     if incoming_id == CHAT_ID and txt.startswith("/"):
-                        handle_tg_command(txt)
+                        threading.Thread(target=handle_tg_command, args=(txt,), daemon=True).start()
         except Exception as e:
             print("TG Dongu hatasi:", e, flush=True)
-        time.sleep(1)
+        time.sleep(0.5)
+
+def keep_alive_loop():
+    while True:
+        time.sleep(480)
+        if APP_URL:
+            req_json(APP_URL, timeout=10)
 
 def manage_positions():
     with lock:
@@ -220,20 +238,6 @@ def manage_positions():
     for base in bases:
         with lock:
             if base not in positions:
-                continue
-            pos = dict(positions[base])
-        cur = get_try_price(base)
-        if cur <= 0:
-            continue
-        if cur <= pos["sl"]:
-            if AUTO_TRADE:
-                tr_sell_market(base, pos["qty"])
-            send_tg(f"STOP LOSS: {base}TRY\nCikis: {fmt(cur)} | Giris: {fmt(pos['entry'])}")
-            with lock:
-                positions.pop(base, None)
-            continue
-        if not pos["tp1_hit"] and cur >= pos["tp1"]:
-            sell_qty = round_step(pos["qty"] * 0.5, tr_step.get(base, 0.0001))
 < MAX_ISLEM)
 if can_open:
 if AUTO_TRADE:
@@ -273,5 +277,6 @@ def log_message(self, *a):
 pass
 if name == "main":
 threading.Thread(target=tg_loop, daemon=True).start()
+threading.Thread(target=keep_alive_loop, daemon=True).start()
 threading.Thread(target=loop, daemon=True).start()
 HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), H).serve_forever()
