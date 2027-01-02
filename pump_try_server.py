@@ -14,6 +14,7 @@ MIN_MULT = float(os.environ.get("MIN_MULT", "1.1"))
 COOL_MIN = int(os.environ.get("COOLDOWN_MIN", "15"))
 
 KASA_ORANI, MAX_ISLEM = 0.50, 1
+SL_PCT, TP1_PCT, TP2_PCT, BE_PCT = 1.5, 1.5, 3.0, 0.3
 P = "https://"
 SAPI = P + "api." + "binance.com"
 TRAPI = P + "www." + "binance.tr/open/v1"
@@ -147,13 +148,13 @@ def sync_wallet():
         if a != "TRY" and a in try_set and q > 0:
             pr = get_pr(a + "TRY")
             if pr > 0 and q * pr >= 10.5 and a not in positions:
-                pos_d = place_smart_tps(a, q, pr, pr * 1.015, pr * 1.03, pr * 0.985)
+                pos_d = place_smart_tps(a, q, pr, pr * (1.0 + TP1_PCT / 100.0), pr * (1.0 + TP2_PCT / 100.0), pr * (1.0 - SL_PCT / 100.0))
                 with lock: positions[a] = pos_d
                 rec.append(f"{a}TRY ({q:g})")
     if rec: send_tg("Cuzdandaki coinler borsaya TP emriyle baglandi:\n" + ", ".join(rec))
 
 def handle_cmd(txt):
-    global AUTO_TRADE, KASA_ORANI, MAX_ISLEM, MIN_SCORE, MIN_MULT
+    global AUTO_TRADE, KASA_ORANI, MAX_ISLEM, MIN_SCORE, MIN_MULT, SL_PCT, TP1_PCT, TP2_PCT, BE_PCT
     pts = txt.strip().split()
     cmd = pts[0].lower().split("@")[0]
     if cmd == "/bakiye":
@@ -162,7 +163,7 @@ def handle_cmd(txt):
         with lock:
             acik = ", ".join([f"{k}({fmt(v['entry'])})" for k, v in positions.items()]) or "Yok"
             cnt = len(positions)
-        send_tg(f"DURUM RAPORU\nMod: {'CANLI' if AUTO_TRADE else 'SIM'}\nUSDT/TRY: {stat['kur']}\nTRY Bakiye: {get_bal('TRY'):.2f} TRY\nKasa: %{int(KASA_ORANI*100)} | Max: {MAX_ISLEM}\nMin Skor: {MIN_SCORE} | Hacim: {MIN_MULT}\nAcik ({cnt}/{MAX_ISLEM}): {acik}")
+        send_tg(f"DURUM RAPORU\nMod: {'CANLI' if AUTO_TRADE else 'SIM'}\nUSDT/TRY: {stat['kur']}\nTRY Bakiye: {get_bal('TRY'):.2f} TRY\nKasa: %{int(KASA_ORANI*100)} | Max: {MAX_ISLEM}\nMin Skor: {MIN_SCORE} | Hacim: {MIN_MULT}\nR:R Ayari: SL -%{SL_PCT:g} | TP1 +%{TP1_PCT:g} | TP2 +%{TP2_PCT:g} | BE +%{BE_PCT:g}\nAcik ({cnt}/{MAX_ISLEM}): {acik}")
     elif cmd == "/canli":
         AUTO_TRADE = True
         send_tg("Canli Islem AKTIF.")
@@ -175,6 +176,26 @@ def handle_cmd(txt):
             if AUTO_TRADE: tr_market_sell_all(b, [pos.get("tp1_id"), pos.get("tp2_id")])
             with lock: positions.pop(b, None)
         send_tg("Borsadaki emirler iptal edildi ve pozisyonlar kapatildi: " + (", ".join([k for k, _ in items]) or "Yok"))
+    elif cmd == "/rr" and len(pts) >= 4:
+        try:
+            nsl, ntp1, ntp2 = float(pts[1]), float(pts[2]), float(pts[3])
+            if 0.3 <= nsl <= 15.0 and 0.5 <= ntp1 <= 30.0 and ntp1 < ntp2 <= 50.0:
+                SL_PCT, TP1_PCT, TP2_PCT = nsl, ntp1, ntp2
+                send_tg(f"R:R Oranlari Guncellendi:\nSL: -%{SL_PCT:g} | TP1: +%{TP1_PCT:g} | TP2: +%{TP2_PCT:g}")
+            else:
+                send_tg("Gecersiz aralik. Ornek: /rr 1.5 1.5 3.0")
+        except Exception:
+            send_tg("Gecersiz format. Ornek: /rr 1.5 1.5 3.0")
+    elif cmd == "/be" and len(pts) > 1:
+        try:
+            nbe = float(pts[1])
+            if 0.0 <= nbe <= 5.0:
+                BE_PCT = nbe
+                send_tg(f"TP1 sonrasi karli stop seviyesi +%{BE_PCT:g} yapildi.")
+            else:
+                send_tg("Gecersiz deger (0 - 5 arasi olmali).")
+        except Exception:
+            send_tg("Gecersiz deger. Ornek: /be 0.3")
     elif cmd in ("/kasa", "/max", "/skor", "/hacim") and len(pts) > 1:
         try:
             v = float(pts[1])
@@ -184,7 +205,7 @@ def handle_cmd(txt):
             elif cmd == "/hacim" and 0.1 <= v <= 10: MIN_MULT = v; send_tg(f"Min hacim carpani {MIN_MULT} yapildi.")
         except Exception: send_tg("Gecersiz deger.")
     elif cmd in ("/yardim", "/start"):
-        send_tg("KOMUTLAR:\n/bakiye\n/durum\n/canli\n/simulasyon\n/kapat\n/kasa 50\n/max 1\n/skor 55\n/hacim 1.1")
+        send_tg("KOMUTLAR:\n/bakiye\n/durum\n/canli\n/simulasyon\n/kapat\n/kasa 50\n/max 1\n/skor 55\n/hacim 1.1\n/rr 1.5 1.5 3.0\n/be 0.3")
 
 def tg_loop():
     global last_upd_id
@@ -215,10 +236,11 @@ def manage_pos():
                 send_tg(f"STOP TETIKLENDI (Limitler Iptal + Satis): {b}TRY\nToplam Satilan: {sq:g} | Cikis: {fmt(cur)}")
                 with lock: positions.pop(b, None)
         elif not pos["tp1_hit"] and cur >= pos["tp1"]:
+            new_sl = pos["entry"] * (1.0 + BE_PCT / 100.0)
             with lock:
-                if b in positions: positions[b].update({"sl": pos["entry"], "tp1_hit": True})
+                if b in positions: positions[b].update({"sl": new_sl, "tp1_hit": True})
             if pos.get("tp2_id"):
-                send_tg(f"TP1 SEVIYESI GORULDU: {b}TRY\nFiyat: {fmt(cur)}\nKalan TP2 icin Stop maliyete ({fmt(pos['entry'])}) cekildi.")
+                send_tg(f"TP1 SEVIYESI GORULDU: {b}TRY\nFiyat: {fmt(cur)}\nKalan TP2 icin Stop karli seviyeye (+%{BE_PCT:g} / {fmt(new_sl)}) cekildi.")
             else:
                 send_tg(f"TP1 HEDEFI TAMAMLANDI: {b}TRY\nFiyat: {fmt(cur)}")
                 with lock: positions.pop(b, None)
@@ -234,7 +256,6 @@ def ema(c, p):
 def atr(kl):
     trs = [max(float(kl[i][2]) - float(kl[i][3]), abs(float(kl[i][2]) - float(kl[i-1][4])), abs(float(kl[i][3]) - float(kl[i-1][4]))) for i in range(1, len(kl))]
     return sum(trs[-14:]) / 14.0
-
 def scan():
     if time.time() < ban_until: return
     if not try_set: load_markets()
@@ -258,7 +279,11 @@ def scan():
         sc = (30 if ema(cl, 20) > ema(cl, 50) and p > ema(cl, 20) else 0) + (25 if vm > 1.15 else 0) + (25 if mom > 0.6 else 0) + (20 if chg > 0.15 else 0)
         if sc >= MIN_SCORE and vm >= MIN_MULT:
             a, et = atr(kl), p * rate
-            sigs.append({"sc": sc, "base": b, "entry": et, "b1": fmt(et * 0.999), "b2": fmt(et * 1.001), "tp1": (p + a * 2.0) * rate, "tp2": (p + a * 3.5) * rate, "tp3": (p + a * 5.0) * rate, "sl": (p - a * 1.5) * rate})
+            tp1_val = max((p + a * 2.2) * rate, et * (1.0 + TP1_PCT / 100.0))
+            tp2_val = max((p + a * 4.0) * rate, et * (1.0 + TP2_PCT / 100.0))
+            tp3_val = max((p + a * 5.5) * rate, et * (1.0 + (TP2_PCT * 1.5) / 100.0))
+            sl_val = max((p - a * 1.2) * rate, et * (1.0 - SL_PCT / 100.0))
+            sigs.append({"sc": sc, "base": b, "entry": et, "b1": fmt(et * 0.999), "b2": fmt(et * 1.001), "tp1": tp1_val, "tp2": tp2_val, "tp3": tp3_val, "sl": sl_val})
         time.sleep(0.2)
     sigs.sort(key=lambda x: x["sc"], reverse=True)
     with lock: stat.update({"durum": "Aktif", "auto_trade": AUTO_TRADE, "kur": round(rate, 2), "acik_islem": len(positions)})
